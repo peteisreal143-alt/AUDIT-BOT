@@ -9,6 +9,7 @@ const { runUnscRotation } = require("./audit/unscRotation");
 const { runDailyAuditForGuild } = require("./audit/dailyAudit");
 const { runIaAlertsForGuild } = require("./audit/iaAlerts");
 const { runCooldownAlertsForGuild } = require("./audit/cooldownAlerts");
+const { runResourceAlertsForGuild } = require("./audit/resourceAlerts");
 const { runVmGuardForGuild } = require("./audit/vmGuard");
 const { loadVmGuard } = require("./audit/vmGuardStore");
 const { runCheckDmsForGuild } = require("./audit/checkDms");
@@ -122,6 +123,19 @@ async function tick(client) {
       await runJob(`${guild.id}:iaAlerts`, "iaAlerts", async () => {
         const stats = await runIaAlertsForGuild(client, guild, settings, guild.id);
         settings.iaAlerts.lastRunAt = new Date().toISOString();
+        saveSettings(guild.id, settings);
+        return stats;
+      });
+    }
+
+    // Resource & power alerts - nations low on upkeep materials, or with unpowered cities.
+    // Runs when due (default hourly); stays quiet in the logs unless it posted something.
+    const resource = settings.resourceAlerts;
+    if (resource?.enabled && settings.alliance.id && (resource.upkeepEnabled || resource.powerEnabled) &&
+        isDue(resource.lastRunAt, (resource.intervalMinutes || 60) * 60000)) {
+      await runQuietJob(`${guild.id}:resourceAlerts`, "resourceAlerts", async () => {
+        const stats = await runResourceAlertsForGuild(client, guild, settings);
+        settings.resourceAlerts.lastRunAt = new Date().toISOString();
         saveSettings(guild.id, settings);
         return stats;
       });
