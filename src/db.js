@@ -129,6 +129,8 @@ scores: {
     resourcePolicy: { upkeepBufferDays: 5 },
     // Live "a member just built a project / city" alerts. Set up with
     // /project_buy_alerts. Channel/role fall back to the cooldown alerts ones.
+    // Alerts for members low on upkeep materials / with unpowered cities. Set up with /resource_alerts.
+    resourceAlerts: { enabled: false, upkeepEnabled: true, powerEnabled: true, channelId: null, roleId: null, noPing: false, warnDays: null, moneyWarnDays: 1, intervalMinutes: 60, reminderHours: 24, alerted: {}, lastRunAt: null, lastStats: null },
     projectBuyAlerts: { enabled: false, projectEnabled: true, cityEnabled: true, channelId: null, roleId: null },
     auditChannelId: null,
     roleMap: {}, // { "discordRoleId": "mentor" | "government" | "administrator" }
@@ -251,6 +253,11 @@ function getSettings(guildId) {
   }
 if (!settings.infraCapTiers) {
   settings.infraCapTiers = { c1_c14: 1300, c15_c19: 1500, c20_plus: 2000 };
+  migrated = true;
+}
+
+if (!settings.resourceAlerts) {
+  settings.resourceAlerts = { enabled: false, upkeepEnabled: true, powerEnabled: true, channelId: null, roleId: null, noPing: false, warnDays: null, moneyWarnDays: 1, intervalMinutes: 60, reminderHours: 24, alerted: {}, lastRunAt: null, lastStats: null };
   migrated = true;
 }
 
