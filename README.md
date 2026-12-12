@@ -146,3 +146,32 @@ Lists which alliance members have a project and which don't, e.g. `/project_chec
 Two tabs (✅ Have / ❌ Missing), biggest nations first, with city counts and Discord mentions, paged 15 at a time.
 🔄 Refresh re-reads the game data (results are otherwise cached for a minute to save API requests).
 Needs mentor permission or higher.
+
+
+## Resource & power alerts (`/resource_alerts`)
+
+Posts an alert when an alliance member
+- **doesn't have enough to keep its production running**: the raw materials its power plants and factories burn
+  (coal, oil, uranium, iron, bauxite, lead - counting what the nation's own mines make) **and the money** its
+  power plants, mines and factories cost every day, or
+- **has a city with no power** (with the likely cause: no plant, plants too small, or out of fuel).
+
+Setup (administrator): `/resource_alerts setup enabled:true channel:#alerts` (also `role`, `no_ping`,
+`warn_days`, `check_every`, `reminder_hours`, `upkeep_alerts`, `power_alerts`). `/resource_alerts status` shows the
+settings and what the last check found; `/resource_alerts check nation:Jinx` shows one nation's numbers.
+
+- "Not enough" = the materials will run out within the warning time. By default that is your upkeep buffer from
+  `/set_resource_policy`; `warn_days` overrides it (0 = only when it has run out).
+- Checked every hour by default. A problem is announced once, again if a NEW one appears, as a reminder every
+  24 hours while unfixed (`reminder_hours:0` = never), and forgotten when fixed.
+- What each building uses: coal/oil plants burn 0.1 per 100 infrastructure powered per turn, nuclear 0.2 uranium per
+  1,000; a steel mill uses iron + coal, an aluminum refinery bauxite, an oil refinery oil (to make gasoline), a munitions
+  factory lead - all scaled by the 2nd-5th-building bonus and by Ironworks / Bauxiteworks / Emergency Gasoline Reserve.
+  Money per day: plants $500-10,500, mines $400-5,000, factories $2,500-4,000 (see `MONEY_UPKEEP_PER_DAY`).
+- Money is cash on hand against that daily upkeep; **income isn't counted** (the bot can't see it), so it has its own
+  shorter warning time: `money_days` (default 1 day).
+- Applicants and members on Vacation Mode are skipped. Channel and role fall back to the cooldown alerts' settings.
+- The material figures are **estimates** from the game's published rules (power-plant fuel use, factory inputs and
+  their stacking bonuses, Ironworks / Bauxiteworks / Emergency Gasoline Reserve / Uranium Enrichment Program).
+  Food is not part of this check. If `check` ever disagrees with a nation's real numbers, the rates are
+  all in one place: `src/audit/upkeepModel.js`.
