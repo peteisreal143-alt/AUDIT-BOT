@@ -108,8 +108,31 @@ function flushAll() {
   for (const guildId of states.keys()) writeNow(guildId);
 }
 
+// Swaps in a server's whole Auto-Clean state (used when restoring a backup) and saves it now.
+function replaceState(guildId, incoming) {
+  const channels = (incoming && incoming.channels) || {};
+  for (const cfg of Object.values(channels)) {
+    cfg.exemptUsers = cfg.exemptUsers || [];
+    cfg.exemptRoles = cfg.exemptRoles || [];
+    cfg.pending = Array.isArray(cfg.pending) ? cfg.pending : [];
+  }
+  const state = { version: 1, channels };
+  let entry = states.get(guildId);
+  if (!entry) {
+    entry = { state, fileExisted: true, timer: null, dirty: true };
+    states.set(guildId, entry);
+  } else {
+    if (entry.timer) clearTimeout(entry.timer);
+    entry.timer = null;
+    entry.state = state;
+    entry.fileExisted = true;
+    entry.dirty = true;
+  }
+  writeNow(guildId);
+}
+
 function allStates() {
   return [...states.entries()].map(([guildId, entry]) => [guildId, entry.state]);
 }
 
-module.exports = { getState, saveSoon, flushAll, allStates, fileFor };
+module.exports = { getState, saveSoon, flushAll, allStates, replaceState, fileFor };

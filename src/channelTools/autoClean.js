@@ -629,6 +629,24 @@ function onChannelDelete(channel) {
   dropChannelData(channel.guildId, channel.id, "the channel was deleted");
 }
 
+// After a backup restore: forget the in-memory working data for this server and
+// pick up from the restored state (including a catch-up scan for missed messages).
+async function reloadGuild(guildId) {
+  for (const key of [...runtime.keys()]) if (key.startsWith(`${guildId}:`)) runtime.delete(key);
+  arm();
+  if (!client || !started) return;
+  const summary = { channels: 0, restored: 0, found: 0, overdue: 0, scanned: 0 };
+  for (const [channelId, cfg] of Object.entries(store.getState(guildId).channels)) {
+    if (!cfg.enabled) continue;
+    try {
+      await recoverChannel(guildId, channelId, cfg, summary);
+    } catch (error) {
+      console.error(`[autoClean] Reload failed for ${channelId}:`, error.message);
+    }
+    arm();
+  }
+}
+
 // For automated tests only.
 function _stopForTests() {
   started = false;
@@ -648,6 +666,7 @@ module.exports = {
   changeExemption,
   getChannelStatus,
   getStats,
+  reloadGuild,
   flush: () => store.flushAll(),
   _runCycle: runCycle,
   _stopForTests,
