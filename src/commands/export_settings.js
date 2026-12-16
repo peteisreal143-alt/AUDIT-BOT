@@ -1,57 +1,50 @@
-const { SlashCommandBuilder, AttachmentBuilder } = require("discord.js");
-const { getSettings } = require("../db");
+const { SlashCommandBuilder, AttachmentBuilder, MessageFlags } = require("discord.js");
+const backup = require("../backup");
+
+// /export_settings — a COMPLETE backup of this server's bot data.
+//
+// Everything is included automatically (no list of fields to keep up to date):
+// all configuration, the audit history, VM Guard (including the roles taken from
+// members in VM), DM reminders, project/city alert memory, Auto-Clean, and the
+// linked API keys (still encrypted). Restore it with /import_settings.
 
 module.exports = {
   minTier: "administrator",
   data: new SlashCommandBuilder()
     .setName("export_settings")
-    .setDescription("Download your current bot configuration as a backup file."),
+    .setDescription("Download a COMPLETE backup: all settings, audit history, VM Guard memory, alerts, and more.")
+    .addBooleanOption((opt) =>
+      opt.setName("include_history").setDescription("Include the audit history (default: yes; turn off if the file is too big for Discord)")
+    )
+    .addBooleanOption((opt) =>
+      opt.setName("include_api_keys").setDescription("Include members' linked API keys, still encrypted (default: yes)")
+    ),
 
   async execute(interaction) {
-    const settings = getSettings(interaction.guildId);
+    await interaction.deferReply({ flags: MessageFlags.Ephemeral });
 
-    // Export everything EXCEPT audit history and encrypted API keys —
-    // history can be huge and keys should never leave the server unencrypted.
-    const exportData = {
-      _exportedAt: new Date().toISOString(),
-      _exportedBy: interaction.user.username,
-      _version: "1.0",
-      alliance: settings.alliance,
-      mmr: settings.mmr,
-      scores: settings.scores,
-      gradeThresholds: settings.gradeThresholds,
-      warchestPolicy: settings.warchestPolicy,
-      resourcePolicy: settings.resourcePolicy,
-      memberWarchestOverrides: settings.memberWarchestOverrides,
-      infraCapTiers: settings.infraCapTiers,
-      activityLimitHours: settings.activityLimitHours,
-      raidPolicy: settings.raidPolicy,
-      roleMap: settings.roleMap,
-      tierRoles: settings.tierRoles,
-      tierRoleSync: { ...settings.tierRoleSync, lastRunAt: null },
-      autoNotify: { ...settings.autoNotify, lastRunAt: null },
-      scheduledReports: { ...settings.scheduledReports, lastRunAt: null },
-      unscRotation: { ...settings.unscRotation, lastRunAt: null, currentTermNationIds: settings.unscRotation?.currentTermNationIds ?? [] },
-      auditChannelId: settings.auditChannelId,
-lastNotified: settings.lastNotified,
+    const includeHistory = interaction.options.getBoolean("include_history") !== false;
+    const includeKeys = interaction.options.getBoolean("include_api_keys") !== false;
 
-// Inactivity Management
-inactivityDemotion: settings.inactivityDemotion,
-demotionLog: settings.demotionLog
-    };
+    let file;
+    let data;
+    try {
+      data = backup.buildBackup(interaction.guildId, { includeHistory, includeKeys, exportedBy: interaction.user.username });
+      file = backup.serialize(data, interaction.guildId);
+    } catch (error) {
+      await interaction.editReply(`❌ Couldn't create the backup: ${error.message}`);
+      return;
+    }
 
-    const json = JSON.stringify(exportData, null, 2);
-    const buffer = Buffer.from(json, "utf8");
-    const filename = `tun-audit-settings-${interaction.guildId}-${new Date().toISOString().split("T")[0]}.json`;
-    const attachment = new AttachmentBuilder(buffer, { name: filename });
-
-    await interaction.reply({
+    const summary = backup.describe(interaction.guildId, { kind: "full", backup: data }, { compare: false });
+    const attachment = new AttachmentBuilder(file.buffer, { name: file.filename });
+    await interaction.editReply({
       content:
-        "✅ Here's your configuration backup. Keep this file safe.\n" +
-        "⚠️ This file contains **role IDs, channel IDs, and alliance settings** — don't share it publicly.\n" +
-        "Audit history and encrypted API keys are **not** included (they stay on the server).",
-      files: [attachment],
-      ephemeral: true
+        `✅ **Complete backup ready** (${(file.bytes / 1024).toFixed(file.bytes > 1048576 ? 0 : 1)} KB${file.compressed ? ", compressed" : ""}). Keep this file safe.\n\n` +
+        `${summary.lines.join("\n")}\n\n` +
+        "⚠️ It holds role/channel IDs and members' **encrypted** API keys. Don't share it, and keep your `ENCRYPTION_KEY` safe: the keys can only be restored with the same one.\n" +
+        "Restore it any time with `/import_settings`.",
+      files: [attachment]
     });
   }
 };
