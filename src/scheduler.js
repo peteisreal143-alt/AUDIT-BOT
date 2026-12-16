@@ -9,6 +9,7 @@ const { runUnscRotation } = require("./audit/unscRotation");
 const { runDailyAuditForGuild } = require("./audit/dailyAudit");
 const { runIaAlertsForGuild } = require("./audit/iaAlerts");
 const { runCooldownAlertsForGuild } = require("./audit/cooldownAlerts");
+const maintenance = require("./maintenance");
 const { runResourceAlertsForGuild } = require("./audit/resourceAlerts");
 const { runVmGuardForGuild } = require("./audit/vmGuard");
 const { loadVmGuard } = require("./audit/vmGuardStore");
@@ -60,10 +61,22 @@ async function runQuietJob(lockKey, label, fn) {
   }
 }
 
+// The scheduler never runs while a backup restore is in progress (see maintenance.js).
 async function tick(client) {
+  if (maintenance.isPaused()) return;
+  maintenance.enter();
+  try {
+    await tickBody(client);
+  } finally {
+    maintenance.leave();
+  }
+}
+
+async function tickBody(client) {
   if (!isGracePeriodOver()) return;
 
   for (const guild of client.guilds.cache.values()) {
+    if (maintenance.isPaused()) return; // a restore started: stop before touching the next server
     const settings = getSettings(guild.id);
 
     if (settings.autoNotify?.enabled && settings.alliance.id &&

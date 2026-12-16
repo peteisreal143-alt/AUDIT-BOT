@@ -32,6 +32,8 @@ const ALIASES = { commands: "help", h: "help", "?": "help" };
 const BLOCKED = {
   link_api_key:
     "🔒 **`!link_api_key` isn't available as a text command.** It asks for your API key in a private pop-up form, and a key must never be typed in a channel. Please use the slash command **`/link_api_key`** instead.",
+  export_settings:
+    "🔒 **`!export_settings` isn't available as a text command.** A text channel can't keep the backup private (it contains role IDs and members' encrypted API keys). Please use the slash command **`/export_settings`**, whose reply only you can see.",
   set_project_order:
     "📝 **`!set_project_order` isn't available as a text command.** It opens an editing form. Please use the slash command **`/set_project_order`** instead."
 };
