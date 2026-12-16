@@ -52,7 +52,7 @@ const CATEGORIES = [
     emoji: "📣",
     color: 0xe67e22,
     commands: [
-      "notify_failing_nations", "check_dms", "resource_alerts",
+      "notify_failing_nations", "check_dms", "resource_alerts", "alarm",
       "set_auto_notify", "set_auto_notify_tier", "view_auto_notify_tiers", "run_auto_notify",
       "set_scheduled_reports", "run_scheduled_reports"
     ]
