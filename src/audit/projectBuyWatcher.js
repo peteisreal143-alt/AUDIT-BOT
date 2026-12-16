@@ -60,9 +60,10 @@ function trackGuild(guildId, allianceId) {
 }
 
 function scheduleSave(ctx) {
-  if (ctx.saveTimer) return;
+  if (ctx.dead || ctx.saveTimer) return;
   ctx.saveTimer = setTimeout(() => {
     ctx.saveTimer = null;
+    if (ctx.dead) return; // forgotten (e.g. a backup was restored): never write stale data
     try { saveProjectBuyState(ctx.guildId, ctx.state); }
     catch (error) { console.error("[projectBuy] Couldn't save state:", error.message); }
   }, 3000);
@@ -313,6 +314,28 @@ function refreshProjectBuyWatcher() {
   return maintain();
 }
 
+// Writes every server's remembered projects/cities to disk right now (used before a backup).
+function flushProjectBuy() {
+  for (const ctx of guilds.values()) {
+    if (ctx.saveTimer) {
+      clearTimeout(ctx.saveTimer);
+      ctx.saveTimer = null;
+    }
+    try { saveProjectBuyState(ctx.guildId, ctx.state); }
+    catch (error) { console.error("[projectBuy] Couldn't save state:", error.message); }
+  }
+}
+
+// Drops a server's in-memory picture so it is re-read from disk (used after a backup restore).
+function forgetGuild(guildId) {
+  const ctx = guilds.get(guildId);
+  if (!ctx) return;
+  ctx.dead = true;
+  if (ctx.saveTimer) clearTimeout(ctx.saveTimer);
+  ctx.saveTimer = null;
+  guilds.delete(guildId);
+}
+
 function getProjectBuyStatus(guildId) {
   const ctx = guilds.get(guildId);
   return {
@@ -327,4 +350,4 @@ function getProjectBuyStatus(guildId) {
   };
 }
 
-module.exports = { startProjectBuyWatcher, refreshProjectBuyWatcher, getProjectBuyStatus };
+module.exports = { startProjectBuyWatcher, refreshProjectBuyWatcher, getProjectBuyStatus, flushProjectBuy, forgetGuild };

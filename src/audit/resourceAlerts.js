@@ -2,8 +2,9 @@
 //
 // Two alerts for every alliance member (applicants and members on Vacation Mode are skipped):
 //   ⛽ UPKEEP  - the nation doesn't hold enough to keep its power plants, mines and factories
-//               running: the raw materials they use (counting what its own mines make) AND
-//               the money they cost each day. "Enough" means it will not run out within the
+//               running: the raw materials they use (counting what its own mines make), the
+//               money they cost each day, AND food (what people and soldiers eat vs. what the
+//               farms make). "Enough" means it will not run out within the
 //               warning time: materials use the upkeep buffer set with /set_resource_policy
 //               (or your own number via /resource_alerts setup); money has its own, shorter
 //               time (default 1 day) because income isn't visible to the bot.
@@ -75,11 +76,16 @@ function resolveTarget(settings) {
 
 // --- getting the data --------------------------------------------------------------
 
+// "population" is asked for as an OPTIONAL field: if the game doesn't have it, only the food
+// check is skipped (see queryWithFieldHealing) and everything else carries on.
+const OPTIONAL_FIELDS = [...PROJECT_KEYS, "population"];
+
 const NATION_FIELDS = `
   id nation_name leader_name discord discord_id num_cities alliance_id alliance_position vacation_mode_turns
-  money coal oil uranium iron bauxite lead
+  date continent soldiers money food coal oil uranium iron bauxite lead
+  offensive_wars { id } defensive_wars { id }
   cities {
-    id name infrastructure powered
+    id name infrastructure land farm powered
     coal_power oil_power nuclear_power wind_power
     coal_mine oil_well uranium_mine iron_mine bauxite_mine lead_mine
     oil_refinery steel_mill aluminum_refinery munitions_factory
@@ -99,7 +105,7 @@ const buildIdQuery = (fields) => `
   }`;
 
 // The game's name for each project (normally the same as its key; corrected automatically if not).
-const projectField = Object.fromEntries(PROJECT_KEYS.map((key) => [key, key]));
+const projectField = Object.fromEntries(OPTIONAL_FIELDS.map((key) => [key, key]));
 
 function attachFlags(nation) {
   nation.flags = Object.fromEntries(PROJECT_KEYS.map((key) => [key, nation[projectField[key]] === true]));
@@ -108,8 +114,8 @@ function attachFlags(nation) {
 
 async function fetchAllianceMembers(allianceId) {
   const variables = { alliance: [Number(allianceId)], page: 1 };
-  const first = await queryWithFieldHealing(buildAllianceQuery, PROJECT_KEYS, variables);
-  for (const key of PROJECT_KEYS) if (first.fieldFor[key]) projectField[key] = first.fieldFor[key];
+  const first = await queryWithFieldHealing(buildAllianceQuery, OPTIONAL_FIELDS, variables);
+  for (const key of OPTIONAL_FIELDS) if (first.fieldFor[key]) projectField[key] = first.fieldFor[key];
   const known = Object.values(first.fieldFor);
 
   const all = [];
@@ -126,8 +132,8 @@ async function fetchAllianceMembers(allianceId) {
 }
 
 async function fetchOneNation(nationId) {
-  const { data, fieldFor } = await queryWithFieldHealing(buildIdQuery, PROJECT_KEYS, { id: [Number(nationId)] });
-  for (const key of PROJECT_KEYS) if (fieldFor[key]) projectField[key] = fieldFor[key];
+  const { data, fieldFor } = await queryWithFieldHealing(buildIdQuery, OPTIONAL_FIELDS, { id: [Number(nationId)] });
+  for (const key of OPTIONAL_FIELDS) if (fieldFor[key]) projectField[key] = fieldFor[key];
   const nation = data && data.nations && data.nations.data && data.nations.data[0];
   if (!nation) throw new Error(`No nation found with ID ${nationId}.`);
   return attachFlags(nation);
@@ -292,7 +298,7 @@ async function runResourceAlertsForGuild(client, guild, settings) {
       const embeds = buildEmbeds(
         `⛽ Not enough upkeep resources (${upkeepNew.length})`,
         0xe67e22,
-        `These nations can't keep their power plants, mines and factories going for long enough: materials for **${fmt(warnDays)} day${warnDays === 1 ? "" : "s"}** (counting what their own mines make) and cash for **${fmt(moneyDays)} day${moneyDays === 1 ? "" : "s"}** of upkeep. Time to restock.`,
+        `These nations can't keep going for long enough: materials and food for **${fmt(warnDays)} day${warnDays === 1 ? "" : "s"}** (counting what their own mines and farms make) and cash for **${fmt(moneyDays)} day${moneyDays === 1 ? "" : "s"}** of upkeep. Time to restock.\n*Food is an estimate: farm output varies about ±20% with the seasons.*`,
         rows
       );
       await postEmbeds(channel, embeds, roleId, state);

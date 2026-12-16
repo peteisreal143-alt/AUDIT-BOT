@@ -27,6 +27,15 @@
 //     whether or not its city has power. The bot can see cash on hand but not tax income, so
 //     income is NOT counted: the money row says "cash on hand vs the daily upkeep of the nation's
 //     power plants, mines and factories".
+//   Food: people and soldiers eat it, farms make it.
+//     eaten per day  = for each city (population split evenly across the cities):
+//                        pop^2 / 125,000,000  +  (pop x ageFactor - pop) / 850
+//                        where ageFactor = 1 + ln(age in days) / 15   (the nation's age is used)
+//                      + soldiers / 750   (soldiers / 500 while the nation is at war)
+//     made per turn  = farms x (land / 500)   (land / 400 with Mass Irrigation)
+//                      x the farm stacking bonus (up to +50% at 20 farms)   x 0.5 in Antarctica
+//     NOT counted (the bot can't see them): the seasons (farm output swings about +/-20%),
+//     global radiation, and the Arable Land Agency. So food is the roughest of the estimates.
 //   A nation on Vacation Mode neither makes nor uses anything.
 
 const TURNS_PER_DAY = 12;
@@ -48,7 +57,7 @@ const MONEY_UPKEEP_PER_DAY = {
 };
 
 // The national projects that change how much is used or made.
-const PROJECT_KEYS = ["iron_works", "bauxite_works", "emergency_gasoline_reserve", "uranium_enrichment_program"];
+const PROJECT_KEYS = ["iron_works", "bauxite_works", "emergency_gasoline_reserve", "uranium_enrichment_program", "mass_irrigation"];
 
 const num = (value) => (Number.isFinite(Number(value)) ? Number(value) : 0);
 
@@ -60,6 +69,43 @@ function factoryBonus(count) {
 // Bonus for having several of the same mine in a city: up to +50% at the maximum.
 function mineBonus(count, max) {
   return count <= 1 ? 1 : 1 + (0.5 * (Math.min(count, max) - 1)) / (max - 1);
+}
+
+// Bonus for having several farms in a city: up to +50% at the maximum of 20.
+function farmBonus(count) {
+  return count <= 1 ? 1 : 1 + (0.5 * (Math.min(count, 20) - 1)) / 19;
+}
+
+// Food: what the nation eats against what its farms make. Returns null if the
+// population isn't known (then food simply isn't checked).
+function foodEntry(nation, flags, cities, warnTurns) {
+  const population = Number(nation.population);
+  if (!(population > 0) || cities.length === 0) return null;
+
+  const perCity = population / cities.length;
+  const born = nation.date ? new Date(nation.date).getTime() : NaN;
+  const ageDays = Number.isFinite(born) ? Math.max(1, (Date.now() - born) / 86400000) : 1;
+  const ageFactor = 1 + Math.max(Math.log(ageDays) / 15, 0);
+  const civilians = cities.length * ((perCity * perCity) / 125000000 + (perCity * ageFactor - perCity) / 850);
+  const atWar = (nation.offensive_wars || []).length + (nation.defensive_wars || []).length > 0;
+  const soldiers = num(nation.soldiers) / (atWar ? 500 : 750);
+  const usePerDay = civilians + soldiers;
+
+  let perTurn = 0;
+  for (const city of cities) {
+    const farms = num(city.farm);
+    if (farms > 0) perTurn += farms * (num(city.land) / (flags.mass_irrigation ? 400 : 500)) * farmBonus(farms);
+  }
+  if (String(nation.continent || "").toLowerCase().startsWith("an")) perTurn *= 0.5; // Antarctica
+  const supplyPerDay = perTurn * TURNS_PER_DAY;
+
+  const stock = readableStock(nation.food) ? nation.food : null;
+  const entry = { key: "food", label: "Food", stock, supplyPerDay, usePerDay, netPerDay: supplyPerDay - usePerDay, runwayDays: null, short: false };
+  if (stock !== null && entry.netPerDay < -1e-9) {
+    entry.runwayDays = stock / -entry.netPerDay;
+    entry.short = entry.runwayDays * TURNS_PER_DAY < warnTurns;
+  }
+  return entry;
 }
 
 // Is a stock figure usable? (The game hides figures it won't show us.)
@@ -162,6 +208,13 @@ function analyseNation(nation, flags, warnDays, moneyWarnDays = 1) {
     materials.push(entry);
   }
 
+  // Food (only if the population is known).
+  const food = foodEntry(nation, f, cities, warnTurns);
+  if (food) {
+    materials.push(food);
+    if (food.stock === null && food.netPerDay < 0) hidden += 1;
+  }
+
   // Money: cash on hand against the daily upkeep of the production buildings.
   const cash = nation.money;
   const moneyEntry = {
@@ -189,7 +242,8 @@ function analyseNation(nation, flags, warnDays, moneyWarnDays = 1) {
     unpowered,
     materials,
     shortages: materials.filter((m) => m.short),
-    hidden
+    hidden,
+    foodChecked: !!food
   };
 }
 
@@ -205,4 +259,4 @@ const fmt = (value) => Number(value).toLocaleString("en-US", { maximumFractionDi
 // An amount in the right form for a row: "$1,200,000" for money, "1,200" for materials.
 const fmtAmount = (entry, value) => (entry.unit === "$" ? `$${Math.round(Number(value)).toLocaleString("en-US")}` : fmt(value));
 
-module.exports = { analyseNation, formatRunway, fmt, fmtAmount, MONEY_UPKEEP_PER_DAY, powerCause, factoryBonus, mineBonus, RAW, LABELS, PROJECT_KEYS, TURNS_PER_DAY };
+module.exports = { farmBonus, analyseNation, formatRunway, fmt, fmtAmount, MONEY_UPKEEP_PER_DAY, powerCause, factoryBonus, mineBonus, RAW, LABELS, PROJECT_KEYS, TURNS_PER_DAY };
