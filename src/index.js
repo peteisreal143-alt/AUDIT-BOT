@@ -15,6 +15,7 @@ const { startScheduler } = require("./scheduler");
 const { autoRegisterCommands } = require("./autoRegister");
 const { startProjectBuyWatcher } = require("./audit/projectBuyWatcher");
 const autoClean = require("./channelTools/autoClean");
+const alarmEngine = require("./alarms/alarmEngine");
 const { handlePrefixMessage } = require("./prefixCommands");
 const { handleTextCommand } = require("./textCommands");
 const { textMessageOwner } = require("./textInteraction");
@@ -99,6 +100,7 @@ function wireClient(client, prefixEnabled) {
     startScheduler(client);
     startProjectBuyWatcher(client);
     autoClean.init(client).catch((error) => console.error("[autoClean] Start-up failed:", error));
+  alarmEngine.init(client).catch((error) => console.error("[alarms] Start-up failed:", error));
     if (!prefixEnabled) {
       console.log("ℹ️ '?' prefix commands are OFF (slash commands work normally).");
     }
