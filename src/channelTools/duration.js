@@ -14,12 +14,16 @@ const UNITS = {
   s: 1, sec: 1, secs: 1, second: 1, seconds: 1,
   m: 60, min: 60, mins: 60, minute: 60, minutes: 60,
   h: 3600, hr: 3600, hrs: 3600, hour: 3600, hours: 3600,
-  d: 86400, day: 86400, days: 86400
+  d: 86400, day: 86400, days: 86400,
+  w: 604800, wk: 604800, wks: 604800, week: 604800, weeks: 604800
 };
 
 const EXAMPLES = "Examples: `30s`, `5m`, `2h`, `1d`, `1h30m`.";
 
-function parseDuration(input) {
+// limits: { min, max } in seconds (defaults suit Auto-Clean: 5 seconds to 30 days).
+function parseDuration(input, limits = {}) {
+  const min = limits.min ?? MIN_SECONDS;
+  const max = limits.max ?? MAX_SECONDS;
   const text = String(input ?? "").trim().toLowerCase().replace(/\band\b/g, " ");
   if (!text) throw new UserInputError(`Please give a time. ${EXAMPLES}`);
 
@@ -37,8 +41,8 @@ function parseDuration(input) {
   }
 
   const seconds = Math.round(total);
-  if (seconds < MIN_SECONDS) throw new UserInputError(`The shortest allowed time is ${MIN_SECONDS} seconds.`);
-  if (seconds > MAX_SECONDS) throw new UserInputError("The longest allowed time is 30 days.");
+  if (seconds < min) throw new UserInputError(`The shortest allowed time is ${formatDuration(min)}.`);
+  if (seconds > max) throw new UserInputError(`The longest allowed time is ${formatDuration(max)}.`);
   return seconds;
 }
 
@@ -53,4 +57,4 @@ function formatDuration(totalSeconds) {
   return parts.length > 0 ? parts.join(" ") : "0 seconds";
 }
 
-module.exports = { parseDuration, formatDuration, UserInputError, MIN_SECONDS, MAX_SECONDS };
+module.exports = { parseDuration, formatDuration, UserInputError, MIN_SECONDS, MAX_SECONDS, UNITS };
