@@ -151,27 +151,63 @@ Needs mentor permission or higher.
 ## Resource & power alerts (`/resource_alerts`)
 
 Posts an alert when an alliance member
-- **doesn't have enough to keep its production running**: the raw materials its power plants and factories burn
-  (coal, oil, uranium, iron, bauxite, lead - counting what the nation's own mines make) **and the money** its
-  power plants, mines and factories cost every day, or
+- is **running low on food, money or a raw material** (coal, oil, uranium, iron, bauxite, lead), or
 - **has a city with no power** (with the likely cause: no plant, plants too small, or out of fuel).
 
-Setup (administrator): `/resource_alerts setup enabled:true channel:#alerts` (also `role`, `no_ping`,
-`warn_days`, `check_every`, `reminder_hours`, `upkeep_alerts`, `power_alerts`). `/resource_alerts status` shows the
+Setup (administrator): `/resource_alerts setup enabled:true channel:#alerts` (also `role`, `no_ping`, `warn_days`,
+`money_days`, `check_every`, `reminder_hours`, `upkeep_alerts`, `power_alerts`). `/resource_alerts status` shows the
 settings and what the last check found; `/resource_alerts check nation:Jinx` shows one nation's numbers.
 
-- "Not enough" = the materials will run out within the warning time. By default that is your upkeep buffer from
-  `/set_resource_policy`; `warn_days` overrides it (0 = only when it has run out).
-- Checked every hour by default. A problem is announced once, again if a NEW one appears, as a reminder every
-  24 hours while unfixed (`reminder_hours:0` = never), and forgotten when fixed.
-- What each building uses: coal/oil plants burn 0.1 per 100 infrastructure powered per turn, nuclear 0.2 uranium per
-  1,000; a steel mill uses iron + coal, an aluminum refinery bauxite, an oil refinery oil (to make gasoline), a munitions
-  factory lead - all scaled by the 2nd-5th-building bonus and by Ironworks / Bauxiteworks / Emergency Gasoline Reserve.
-  Money per day: plants $500-10,500, mines $400-5,000, factories $2,500-4,000 (see `MONEY_UPKEEP_PER_DAY`).
-- Money is cash on hand against that daily upkeep; **income isn't counted** (the bot can't see it), so it has its own
-  shorter warning time: `money_days` (default 1 day).
-- Applicants and members on Vacation Mode are skipped. Channel and role fall back to the cooldown alerts' settings.
-- The material figures are **estimates** from the game's published rules (power-plant fuel use, factory inputs and
-  their stacking bonuses, Ironworks / Bauxiteworks / Emergency Gasoline Reserve / Uranium Enrichment Program).
-  Food is not part of this check. If `check` ever disagrees with a nation's real numbers, the rates are
-  all in one place: `src/audit/upkeepModel.js`.
+**How it knows what a nation uses.** The game does not publish a nation's daily consumption, and it changes constantly
+(population, military, buildings, seasons, wars...). So nothing is configured or assumed: every check (hourly by default)
+the bot writes down each member's real stockpile, and **measures how fast it actually falls**, turn by turn
+(median of the last 2 days; turns where the stock rose - a top-up you sent - are ignored, so a deposit can't hide real use
+and a purchase can't distort it). A nation needs a few hours of readings before it is judged; until then only a completely
+empty store raises an alert. `check` shows the measured rate next to a rough formula for comparison.
+
+**When it alerts.** When the stockpile will run out within the alert level. That level is deliberately *lower than your
+upkeep buffer*: `/set_resource_policy` sets the buffer you top nations up to (default 5 days), and alerts fire at 40% of it
+(2 days) so a nation you topped up yesterday isn't flagged today. Override with `warn_days`; cash has its own level,
+`money_days` (default 1). A problem is announced once, again if a NEW one appears, as a reminder every 24 hours while
+unfixed (`reminder_hours:0` = never), and forgotten when fixed. Applicants and Vacation Mode members are skipped.
+The audit's "Power & Upkeep" check uses the same measured spending (2 days of real cash by default).
+
+`/resource_alerts schema` asks the game's API which fields it offers for a nation and city, and lists any that look like
+revenue / consumption data - use it to check whether the game has started publishing real daily consumption.
+
+## Backups (`/export_settings` and `/import_settings`)
+
+`/export_settings` makes a **complete** backup (a file only you can see). It includes everything, automatically:
+all configuration (IA alerts, every alert, tiers, roles, UNSC, defaulters...), the **audit history**, members'
+**linked API keys (still encrypted)**, **VM Guard** (settings, VM tracking, review requests and the roles taken from
+members in VM so they can be restored), DM reminders, project/city alert memory, and Auto-Clean (channels + queue).
+Nothing is picked from a fixed list, so features added later are included without changes.
+Options: `include_history:False` (smaller file), `include_api_keys:False`. Very large histories are compressed
+(`.json.gz`).
+
+`/import_settings` restores it: run with `confirm:False` first to preview exactly what the file holds, then `confirm:True`.
+- A safety copy of the current data is saved first in `data/backups/<serverId>/` (the last 10 are kept).
+- Background jobs are paused during the restore so they can't write old data back.
+- Audit history is **merged** (anything recorded since the backup is kept). The API keys are restored only if this
+  bot has the same `ENCRYPTION_KEY` that encrypted them; otherwise your current keys are kept.
+- Auto-Clean and project alerts reload immediately. Old-style backups (settings only) can still be restored.
+- `@Bot !export_settings` is refused: a text channel can't keep a backup private.
+
+
+## Alarms (`/alarm`)
+
+Set a reminder with the reason, and the bot posts it (pinging a role and/or person if you choose) when it's due.
+
+    /alarm set when:tomorrow 18:00 reason:Review IA recommendations ping_role:@Government
+    /alarm set when:in 2h reason:Restock the war chest channel:#alerts repeat:weekly
+    /alarm list        /alarm edit id:3 when:friday 9am        /alarm cancel id:3        /alarm timezone utc_offset:1
+
+- **Times:** `in 2h`, `45m`, `1w 2d`, `tomorrow 18:00`, `friday 9am`, `2026-12-25 09:00`, `25 dec 6:30pm`. Clock times are read
+  in the server timezone (`/alarm timezone`, administrators; UTC by default = the game's clock). Add `UTC` to force UTC for one alarm.
+  A date with no time means 09:00. Alarms can be set up to 2 years ahead.
+- **Repeat:** daily, weekly or monthly (monthly keeps the same day of the month).
+- **Who:** mentors and above can set alarms and change their own; government and above can change anyone's.
+- **Reliable:** saved across restarts. An alarm missed while the bot was down fires as soon as it's back, marked "Running late"
+  (a repeating one then moves to its next future time). If the channel can't be used, the person who set it gets a DM; if that
+  fails too it retries every 5 minutes, 4 times. Up to 200 alarms per server. Included in `/export_settings` backups.
+- As a text command, type `@Bot !alarm set` for a form, or `@Bot !alarm set "tomorrow 18:00" "Review audits"` (quotes keep the words together).
