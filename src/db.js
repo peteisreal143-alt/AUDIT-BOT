@@ -145,7 +145,7 @@ function filePathFor(guildId) {
   return path.join(DATA_DIR, `${guildId}.json`);
 }
 
-function getSettings(guildId) {
+function loadSettings(guildId) {
   const file = filePathFor(guildId);
   if (!fs.existsSync(file)) {
     const fresh = defaultSettings();
@@ -291,6 +291,15 @@ if (settings.mmr && settings.mmr["C1-C5"] && settings.mmr["C1-C5"].barracks !== 
 function saveSettings(guildId, settings) {
   const file = filePathFor(guildId);
   fs.writeFileSync(file, JSON.stringify(settings, null, 2));
+}
+
+// The settings for a server. The returned object also carries a hidden `_guildId` (not saved to
+// disk, not copied by JSON) so code that only receives "settings" - like the audit checks - can tell
+// which server it is working for.
+function getSettings(guildId) {
+  const settings = loadSettings(guildId);
+  Object.defineProperty(settings, "_guildId", { value: guildId, enumerable: false, writable: true, configurable: true });
+  return settings;
 }
 
 module.exports = { getSettings, saveSettings, defaultSettings };
