@@ -4,9 +4,16 @@
 // whether the nation holds enough raw materials to keep its power plants and
 // factories running - counting what its own mines make.
 //
-// This is an ESTIMATE built from the game's published rules (it is not a number
-// the game gives us), so it is written to be easy to check against /resource_alerts
-// check and easy to correct in one place (the constants below).
+// IMPORTANT - what decides an alert: the game does not publish a nation's daily consumption, so
+// the bot MEASURES it from the nation's real stockpile over time (see upkeepRates.js). When a
+// measured rate exists it is what is used. The rules below are a rough MODEL that is only
+//   (a) shown next to the measurement in /resource_alerts check, for comparison, and
+//   (b) a safety net while a nation is still being learned: an EMPTY stockpile of something the
+//       nation clearly uses (or, for materials, less than one turn of the modelled shortfall).
+// Food has no safety net beyond "completely empty": its formula is the least reliable.
+//
+// The model is an ESTIMATE built from the game's published rules, written to be easy to check
+// against /resource_alerts check and easy to correct in one place (the constants below).
 //
 // THE RULES USED (per turn; a turn is 2 hours, a day is 12 turns)
 //   Power plants burn fuel for the infrastructure they power:
@@ -80,7 +87,11 @@ function farmBonus(count) {
 // population isn't known (then food simply isn't checked).
 function foodEntry(nation, flags, cities, warnTurns) {
   const population = Number(nation.population);
-  if (!(population > 0) || cities.length === 0) return null;
+  const modelKnown = population > 0 && cities.length > 0;
+  if (!modelKnown) {
+    const stockOnly = readableStock(nation.food) ? nation.food : null;
+    return { key: "food", label: "Food", stock: stockOnly, supplyPerDay: 0, usePerDay: 0, netPerDay: 0, runwayDays: null, short: false, modelKnown: false };
+  }
 
   const perCity = population / cities.length;
   const born = nation.date ? new Date(nation.date).getTime() : NaN;
@@ -100,12 +111,49 @@ function foodEntry(nation, flags, cities, warnTurns) {
   const supplyPerDay = perTurn * TURNS_PER_DAY;
 
   const stock = readableStock(nation.food) ? nation.food : null;
-  const entry = { key: "food", label: "Food", stock, supplyPerDay, usePerDay, netPerDay: supplyPerDay - usePerDay, runwayDays: null, short: false };
-  if (stock !== null && entry.netPerDay < -1e-9) {
-    entry.runwayDays = stock / -entry.netPerDay;
-    entry.short = entry.runwayDays * TURNS_PER_DAY < warnTurns;
+  return { key: "food", label: "Food", stock, supplyPerDay, usePerDay, netPerDay: supplyPerDay - usePerDay, runwayDays: null, short: false, modelKnown: true };
+}
+
+// Decides whether one resource is "short", preferring what was MEASURED.
+//   measured: result of upkeepRates.measure (or null while learning)
+//   modelNetPerDay: the rough model's net per day (negative = using more than it makes)
+//   usesSomething: does this nation clearly use this resource at all?
+//   modelTrusted: may the rough model be used as a safety net while learning?
+function judge(entry, { measured, modelNetPerDay, usesSomething, modelTrusted, warnTurns }) {
+  entry.source = "none";
+  entry.burnPerDay = null;
+  entry.measuredHours = null;
+  entry.usesSomething = usesSomething;
+  if (entry.stock === null) return;
+
+  // Completely empty while the nation uses it: that is a shortage whatever else is known.
+  if (usesSomething && entry.stock <= 0.5) {
+    entry.source = measured ? "measured" : "learning";
+    entry.short = true;
+    entry.runwayDays = 0;
+    if (measured && !measured.flat) entry.burnPerDay = measured.burnPerDay;
+    return;
   }
-  return entry;
+
+  if (measured) {
+    entry.source = "measured";
+    entry.measuredHours = measured.hours;
+    if (measured.flat) {
+      entry.burnPerDay = 0; // not draining: it makes as much as it uses
+      return;
+    }
+    entry.burnPerDay = measured.burnPerDay;
+    entry.runwayDays = entry.stock / measured.burnPerDay;
+    entry.short = entry.runwayDays * TURNS_PER_DAY < warnTurns;
+    return;
+  }
+
+  // Still learning this nation: only the rough model's "less than one turn left" safety net.
+  entry.source = "learning";
+  if (usesSomething && modelTrusted && modelNetPerDay < -1e-9) {
+    entry.runwayDays = entry.stock / -modelNetPerDay;
+    entry.short = entry.runwayDays * TURNS_PER_DAY < 1;
+  }
 }
 
 // Is a stock figure usable? (The game hides figures it won't show us.)
@@ -136,7 +184,8 @@ function powerCause(city, nation) {
 // flags: { iron_works, bauxite_works, emergency_gasoline_reserve, uranium_enrichment_program } (booleans)
 // warnDays: warn when a material will run out in less than this many days.
 // moneyWarnDays: the same for cash on hand against the daily money upkeep (default 1 day).
-function analyseNation(nation, flags, warnDays, moneyWarnDays = 1) {
+// measureFn(resourceKey) -> a measurement from upkeepRates.measure, or null while still learning.
+function analyseNation(nation, flags, warnDays, moneyWarnDays = 1, measureFn = () => null) {
   const f = flags || {};
   const supply = Object.fromEntries(RAW.map((r) => [r, 0]));
   const use = Object.fromEntries(RAW.map((r) => [r, 0]));
@@ -184,11 +233,13 @@ function analyseNation(nation, flags, warnDays, moneyWarnDays = 1) {
   }
 
   const warnTurns = Math.max(1, num(warnDays) * TURNS_PER_DAY);
+  const moneyWarnTurns = Math.max(1, num(moneyWarnDays) * TURNS_PER_DAY);
   const materials = [];
   let hidden = 0;
+
   for (const raw of RAW) {
     const stock = nation[raw];
-    const net = supply[raw] - use[raw]; // per turn; negative = the nation is using more than it makes
+    const net = supply[raw] - use[raw]; // per turn; negative = the model says it uses more than it makes
     const entry = {
       key: raw,
       label: LABELS[raw],
@@ -199,23 +250,35 @@ function analyseNation(nation, flags, warnDays, moneyWarnDays = 1) {
       runwayDays: null,
       short: false
     };
-    if (entry.stock === null) {
-      if (use[raw] > supply[raw] + 1e-9) hidden += 1; // would matter, but we can't see the stock
-    } else if (net < -1e-9) {
-      entry.runwayDays = entry.stock / (-net * TURNS_PER_DAY);
-      entry.short = entry.stock / -net < warnTurns;
-    }
+    const measured = measureFn(raw);
+    judge(entry, {
+      measured,
+      modelNetPerDay: entry.netPerDay,
+      usesSomething: use[raw] > 0 || (!!measured && !measured.flat),
+      modelTrusted: true,
+      warnTurns
+    });
+    if (entry.stock === null && use[raw] > supply[raw] + 1e-9) hidden += 1; // would matter, but we can't see the stock
     materials.push(entry);
   }
 
-  // Food (only if the population is known).
+  // Food: judged by the measured rate. The formula is shown for comparison only.
   const food = foodEntry(nation, f, cities, warnTurns);
-  if (food) {
-    materials.push(food);
-    if (food.stock === null && food.netPerDay < 0) hidden += 1;
-  }
+  const foodMeasured = measureFn("food");
+  const population = Number(nation.population);
+  judge(food, {
+    measured: foodMeasured,
+    modelNetPerDay: food.netPerDay,
+    usesSomething: population > 0 || (!!foodMeasured && !foodMeasured.flat),
+    modelTrusted: false, // the food formula is too unreliable to alert on by itself
+    warnTurns
+  });
+  const foodChecked = food.modelKnown || !!foodMeasured || food.stock !== null;
+  if (food.stock !== null || foodMeasured) materials.push(food);
+  else if (population > 0) hidden += 1;
 
-  // Money: cash on hand against the daily upkeep of the production buildings.
+  // Money: cash on hand. Measured = how fast it really falls (income already counted).
+  // The model (production buildings' upkeep, no income) is shown for comparison only.
   const cash = nation.money;
   const moneyEntry = {
     key: "money",
@@ -228,13 +291,15 @@ function analyseNation(nation, flags, warnDays, moneyWarnDays = 1) {
     runwayDays: null,
     short: false
   };
-  if (moneyPerDay > 0) {
-    if (moneyEntry.stock === null) hidden += 1;
-    else {
-      moneyEntry.runwayDays = moneyEntry.stock / moneyPerDay;
-      moneyEntry.short = moneyEntry.runwayDays < Math.max(1 / TURNS_PER_DAY, num(moneyWarnDays));
-    }
-  }
+  const moneyMeasured = measureFn("money");
+  judge(moneyEntry, {
+    measured: moneyMeasured,
+    modelNetPerDay: moneyEntry.netPerDay,
+    usesSomething: moneyPerDay > 0 || (!!moneyMeasured && !moneyMeasured.flat),
+    modelTrusted: false, // gross upkeep ignores income, so it can't judge cash by itself
+    warnTurns: moneyWarnTurns
+  });
+  if (moneyEntry.stock === null && moneyPerDay > 0) hidden += 1;
   materials.push(moneyEntry);
 
   return {
@@ -243,7 +308,10 @@ function analyseNation(nation, flags, warnDays, moneyWarnDays = 1) {
     materials,
     shortages: materials.filter((m) => m.short),
     hidden,
-    foodChecked: !!food
+    foodChecked,
+    // how many of the things this nation uses have no measurement yet
+    learning: materials.filter((m) => m.source === "learning" && m.usesSomething).length,
+    measuredCount: materials.filter((m) => m.source === "measured").length
   };
 }
 

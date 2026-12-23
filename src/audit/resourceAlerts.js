@@ -1,10 +1,11 @@
 // resourceAlerts.js
 //
 // Two alerts for every alliance member (applicants and members on Vacation Mode are skipped):
-//   ⛽ UPKEEP  - the nation doesn't hold enough to keep its power plants, mines and factories
-//               running: the raw materials they use (counting what its own mines make), the
-//               money they cost each day, AND food (what people and soldiers eat vs. what the
-//               farms make). "Enough" means it will not run out within the
+//   ⛽ UPKEEP  - a nation's stockpile of food, money or a raw material is running low. How fast
+//               each one really falls is MEASURED from the nation's own stockpile (see
+//               upkeepRates.js) - nothing about consumption is configured or assumed - and an
+//               alert fires when it will run out within the warning time. A top-up you just
+//               sent is simply part of the stockpile, so it isn't flagged. "Enough" means it will not run out within the
 //               warning time: materials use the upkeep buffer set with /set_resource_policy
 //               (or your own number via /resource_alerts setup); money has its own, shorter
 //               time (default 1 day) because income isn't visible to the bot.
@@ -24,6 +25,7 @@ const { queryPNW } = require("../pnw");
 const { queryWithFieldHealing } = require("./projectPlan");
 const { resolveGuildMember } = require("./resolveDiscordUser");
 const { analyseNation, formatRunway, fmt, fmtAmount, PROJECT_KEYS } = require("./upkeepModel");
+const rates = require("./upkeepRates");
 
 const MAX_ROWS_PER_EMBED = 12;
 const EMBED_CHARS = 3600;
@@ -51,11 +53,11 @@ function ensureConfig(settings) {
   return merged;
 }
 
+// Alert when a resource will run out sooner than this. Deliberately LOWER than the target buffer
+// you top nations up to (default 40% of it), so a nation you topped up yesterday isn't flagged today.
 function warnDaysFor(settings) {
-  const config = ensureConfig(settings);
-  if (config.warnDays !== null && config.warnDays !== undefined) return Number(config.warnDays);
-  const policy = settings.resourcePolicy && settings.resourcePolicy.upkeepBufferDays;
-  return Number.isFinite(Number(policy)) ? Number(policy) : 5;
+  ensureConfig(settings);
+  return rates.lowStockDays(settings);
 }
 
 function moneyWarnDaysFor(settings) {
@@ -139,6 +141,31 @@ async function fetchOneNation(nationId) {
   return attachFlags(nation);
 }
 
+// --- asking the game's API what data it offers ---------------------------------------------
+
+// Words that would mark a field as revenue / consumption / income data.
+const REVENUE_WORDS = /revenue|income|upkeep|consum|expens|expenditure|production|produce|gdp|gni|profit|earn|tax/i;
+
+// Asks the game's API (GraphQL "introspection") which fields exist on a Nation and a City, and picks
+// out any that look like revenue/consumption data. Returns { nationFields, cityFields, nationMatches,
+// cityMatches } or throws (e.g. if the game switched introspection off).
+async function probeSchema() {
+  const data = await queryPNW(`{
+    nationType: __type(name: "Nation") { fields { name } }
+    cityType: __type(name: "City") { fields { name } }
+  }`);
+  const names = (type) => ((type && type.fields) || []).map((f) => f.name).sort();
+  const nationFields = names(data.nationType);
+  const cityFields = names(data.cityType);
+  if (nationFields.length === 0) throw new Error("The API returned no field list for Nation (introspection may be switched off).");
+  return {
+    nationFields,
+    cityFields,
+    nationMatches: nationFields.filter((n) => REVENUE_WORDS.test(n)),
+    cityMatches: cityFields.filter((n) => REVENUE_WORDS.test(n))
+  };
+}
+
 // --- deciding what to announce ---------------------------------------------------------
 
 // Returns true if this problem should be announced now. `entry` is what we remembered last time.
@@ -156,12 +183,21 @@ function nationLink(nation) {
   return `[**${String(nation.nation_name).replace(/[\\*_`~|\[\]()<>]/g, (c) => `\\${c}`)}**](https://politicsandwar.com/nation/id=${nation.id})`;
 }
 
+// One shortage as a line, saying how the figure was reached.
+function shortageLine(m) {
+  const amount = (value) => fmtAmount(m, value);
+  const name = m.key === "money" ? "Money" : m.label;
+  const held = m.stock <= 0.5 ? "none left" : `${amount(m.stock)} ${m.key === "money" ? "on hand" : "in stock"}`;
+  if (m.stock <= 0.5) return `• **${name}**: none left`;
+  if (m.source === "measured") {
+    const over = m.measuredHours ? ` (measured over ~${Math.max(2, Math.round(m.measuredHours))}h)` : "";
+    return `• **${name}**: ${held}, falling about ${amount(m.burnPerDay)}/day${over} → ${formatRunway(m.runwayDays)}`;
+  }
+  return `• **${name}**: ${held}, less than one turn left at its usual use *(estimate; still learning this nation)*`;
+}
+
 function upkeepRow(nation, analysis, mention) {
-  const lines = analysis.shortages.slice(0, 7).map((m) => {
-    const how = m.runwayDays !== null && m.runwayDays * 12 < 1 ? "already out" : formatRunway(m.runwayDays);
-    if (m.key === "money") return `• **Money**: ${fmtAmount(m, m.stock)} on hand, its power plants, mines and factories cost ${fmtAmount(m, m.usePerDay)}/day → ${how} *(income not counted)*`;
-    return `• **${m.label}**: ${fmt(m.stock)} in stock, uses ${fmt(-m.netPerDay)}/day more than it makes → ${how}`;
-  });
+  const lines = analysis.shortages.slice(0, 7).map(shortageLine);
   return `${nationLink(nation)} · C${nation.num_cities}${mention ? ` · ${mention}` : ""}\n${lines.join("\n")}`;
 }
 
@@ -226,7 +262,7 @@ async function postEmbeds(channel, embeds, roleId, state) {
 
 async function runResourceAlertsForGuild(client, guild, settings) {
   const config = ensureConfig(settings);
-  const stats = { checked: 0, upkeepAlerts: 0, powerAlerts: 0, alertsSent: 0, unreadable: 0, errors: 0 };
+  const stats = { checked: 0, upkeepAlerts: 0, powerAlerts: 0, alertsSent: 0, unreadable: 0, learning: 0, measured: 0, errors: 0 };
   const { channelId, roleId } = resolveTarget(settings);
   if (!settings.alliance || !settings.alliance.id || !channelId || (!config.upkeepEnabled && !config.powerEnabled)) return stats;
   const channel = guild.channels.cache.get(channelId);
@@ -245,6 +281,12 @@ async function runResourceAlertsForGuild(client, guild, settings) {
   }
 
   const now = Date.now();
+  // Write down every member's real stockpile for this turn; the rates are measured from these.
+  try {
+    rates.record(guild.id, members, now);
+  } catch (error) {
+    console.error("[resourceAlerts] Couldn't record stockpiles:", error.message);
+  }
   const reminderMs = Math.max(0, Number(config.reminderHours) || 0) * 3600000;
   const warnDays = warnDaysFor(settings);
   const moneyDays = moneyWarnDaysFor(settings);
@@ -255,9 +297,11 @@ async function runResourceAlertsForGuild(client, guild, settings) {
   let flaggedPower = 0;
 
   for (const nation of members) {
-    const analysis = analyseNation(nation, nation.flags, warnDays, moneyDays);
+    const analysis = analyseNation(nation, nation.flags, warnDays, moneyDays, (key) => rates.measure(guild.id, nation.id, key, now));
     if (analysis.vacation) continue; // Vacation Mode: nothing is made or used
     stats.checked += 1;
+    if (analysis.learning > 0) stats.learning += 1;
+    if (analysis.measuredCount > 0) stats.measured += 1;
     const id = String(nation.id);
     seen.add(id);
     const entry = config.alerted[id] || {};
@@ -298,7 +342,7 @@ async function runResourceAlertsForGuild(client, guild, settings) {
       const embeds = buildEmbeds(
         `⛽ Not enough upkeep resources (${upkeepNew.length})`,
         0xe67e22,
-        `These nations can't keep going for long enough: materials and food for **${fmt(warnDays)} day${warnDays === 1 ? "" : "s"}** (counting what their own mines and farms make) and cash for **${fmt(moneyDays)} day${moneyDays === 1 ? "" : "s"}** of upkeep. Time to restock.\n*Food is an estimate: farm output varies about ±20% with the seasons.*`,
+        `These nations will run out of something within **${fmt(warnDays)} day${warnDays === 1 ? "" : "s"}** (cash: **${fmt(moneyDays)} day${moneyDays === 1 ? "" : "s"}**). Rates are measured from each nation's own stockpile, so a top-up you've just sent is already counted. Time to restock.`,
         rows
       );
       await postEmbeds(channel, embeds, roleId, state);
@@ -336,6 +380,7 @@ module.exports = {
   resolveTarget,
   fetchAllianceMembers,
   fetchOneNation,
+  probeSchema,
   shouldAnnounce,
   runResourceAlertsForGuild
 };
