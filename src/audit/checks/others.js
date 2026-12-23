@@ -18,7 +18,12 @@ const RESOURCE_FIELDS = [
   "gasoline", "munitions", "steel", "aluminum"
 ];
 
-const DAILY_UPKEEP = { soldiers: 1.25, tanks: 50, aircraft: 500, ships: 3375 };
+// Daily money upkeep per military unit. Used ONLY as a fallback while a nation's real spending hasn't
+// been measured yet (see check 17). Missiles and nukes aren't fetched by the audit query, so they
+// aren't counted here; that is one more reason the measured figure is preferred.
+const DAILY_UPKEEP = { soldiers: 1.25, tanks: 50, aircraft: 500, ships: 3375, spies: 2400 };
+
+const upkeepRates = require("../upkeepRates");
 
 const CAPACITY_PER_BUILDING = { barracks: 3000, factory: 250, hangar: 15, drydock: 5 };
 
@@ -133,29 +138,54 @@ const checks = [
   {
     key: "check17_power_upkeep",
     label: "Power & Upkeep",
-    recommendation: "Power the listed cities, and/or earn enough money to cover at least 1 day of military upkeep.",
-    run(nation) {
+    recommendation: "Power the listed cities, and keep enough money on hand to cover a couple of days of your real daily spending.",
+    run(nation, settings) {
       const unpowered = nation.cities.filter((c) => !c.powered).map((c) => c.name);
-      const dailyCost =
-        nation.soldiers * DAILY_UPKEEP.soldiers +
-        nation.tanks * DAILY_UPKEEP.tanks +
-        nation.aircraft * DAILY_UPKEEP.aircraft +
-        nation.ships * DAILY_UPKEEP.ships;
-      const moneyHidden = isHidden(nation.money);
-      const hasUpkeep = moneyHidden || nation.money >= dailyCost;
       const problems = [];
       if (unpowered.length > 0) problems.push(`Unpowered: ${unpowered.join(", ")}`);
-      if (!hasUpkeep) problems.push(`Money $${nation.money.toLocaleString()} < 1 day upkeep $${dailyCost.toLocaleString()}`);
+
+      const moneyHidden = isHidden(nation.money);
+      let upkeepNote = "";
+      if (moneyHidden) {
+        upkeepNote = " (money hidden, upkeep not checked)";
+      } else {
+        // How fast does this nation's cash REALLY fall? Measured from its own stockpile over time
+        // (income, buildings, military, population... are all already in it), once /resource_alerts
+        // has been watching for a few hours.
+        const guildId = settings && settings._guildId;
+        const measured = guildId ? upkeepRates.measure(guildId, nation.id, "money") : null;
+        if (measured && measured.flat) {
+          upkeepNote = ", cash isn't draining (income covers spending)";
+        } else if (measured) {
+          const needDays = upkeepRates.lowStockDays(settings);
+          const days = nation.money / measured.burnPerDay;
+          if (days < needDays) {
+            problems.push(
+              `Cash $${Math.round(nation.money).toLocaleString()} lasts ~${days.toFixed(1)} days at the measured spending of $${Math.round(measured.burnPerDay).toLocaleString()}/day (needs at least ${needDays})`
+            );
+          } else {
+            upkeepNote = `, cash covers ~${days.toFixed(1)} days at the measured spending`;
+          }
+        } else {
+          // Not measured yet: the older rule, one day of military upkeep (now including spies).
+          const dailyCost =
+            nation.soldiers * DAILY_UPKEEP.soldiers +
+            nation.tanks * DAILY_UPKEEP.tanks +
+            nation.aircraft * DAILY_UPKEEP.aircraft +
+            nation.ships * DAILY_UPKEEP.ships +
+            (nation.spies || 0) * DAILY_UPKEEP.spies;
+          if (nation.money < dailyCost) problems.push(`Money $${nation.money.toLocaleString()} < 1 day upkeep $${dailyCost.toLocaleString()} (estimate from military units)`);
+          else upkeepNote = ", at least 1 day of military upkeep available (estimate)";
+        }
+      }
       return {
         passed: problems.length === 0,
-        detail: problems.length === 0
-          ? `All cities powered${moneyHidden ? " (money hidden, upkeep not checked)" : ", at least 1 day of upkeep available"}.`
-          : problems.join("; ")
+        detail: problems.length === 0 ? `All cities powered${upkeepNote}.` : problems.join("; ")
       };
     }
   },
   {
-    key: "check18_military_fill",
+        key: "check18_military_fill",
     label: "Military Fill Check",
     recommendation: "Train more units in the listed categories to use your full capacity.",
     run(nation) {
