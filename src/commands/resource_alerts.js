@@ -2,8 +2,9 @@ const { SlashCommandBuilder, EmbedBuilder, ChannelType } = require("discord.js")
 const { getMemberTier, meetsTier } = require("../permissions");
 const { getSettings, saveSettings } = require("../db");
 const { resolveNationInput } = require("../audit/resolveNationInput");
-const { ensureConfig, warnDaysFor, moneyWarnDaysFor, resolveTarget, fetchOneNation } = require("../audit/resourceAlerts");
+const { ensureConfig, warnDaysFor, moneyWarnDaysFor, resolveTarget, fetchOneNation, probeSchema } = require("../audit/resourceAlerts");
 const { analyseNation, formatRunway, fmt, fmtAmount } = require("../audit/upkeepModel");
+const rates = require("../audit/upkeepRates");
 
 // /resource_alerts — alerts when a member can't keep its power plants and factories running,
 // or has cities with no power.
@@ -26,7 +27,7 @@ function describeSettings(settings) {
     `**Cities without power:** ${onOff(config.powerEnabled)}`,
     `**Alert channel:** ${target.channelId ? `<#${target.channelId}>` : "Not set"}${fallback(config.channelId, target.channelId)}`,
     `**Role to ping:** ${target.roleId ? `<@&${target.roleId}>` : config.noPing ? "🔕 None (no ping)" : "None"}${fallback(config.roleId, target.roleId)}`,
-    `**Warn when a resource will run out within:** ${fmt(warnDaysFor(settings))} day(s)${fromPolicy ? " *(your upkeep buffer from /set_resource_policy)*" : ""}`,
+    `**Alert when something will run out within:** ${fmt(warnDaysFor(settings))} day(s)${fromPolicy ? ` *(40% of your ${rates.bufferDays(settings)}-day upkeep buffer from /set_resource_policy, so a nation you've just topped up isn't flagged)*` : ""}`,
     `**Warn when cash won't cover the upkeep for:** ${fmt(moneyWarnDaysFor(settings))} day(s)`,
     `**Checked every:** ${config.intervalMinutes} minutes`,
     `**Reminder if still unfixed:** ${config.reminderHours > 0 ? `every ${config.reminderHours} hour(s)` : "never"}`
@@ -43,7 +44,7 @@ function problems(settings) {
   return list.length > 0 ? `⚠️ Alerts won't be sent yet: ${list.join(", ")}.` : "";
 }
 
-function nationEmbed(nation, analysis, warnDays, moneyDays) {
+function nationEmbed(nation, analysis, warnDays, moneyDays, readings) {
   const lines = [`[**${nation.nation_name}**](https://politicsandwar.com/nation/id=${nation.id}) · ${nation.num_cities} cities`];
   if (analysis.vacation) lines.push("🏖️ On Vacation Mode: nothing is made or used, so nothing is checked.");
 
@@ -54,21 +55,28 @@ function nationEmbed(nation, analysis, warnDays, moneyDays) {
     if (analysis.unpowered.length > 10) lines.push(`…and ${analysis.unpowered.length - 10} more`);
   }
 
-  lines.push("", `**⛽ Materials & money** (per day; warning at under ${fmt(warnDays)} day${warnDays === 1 ? "" : "s"} of materials / ${fmt(moneyDays)} of cash)`);
-  const rows = analysis.materials.filter((m) => m.usePerDay > 0 || m.supplyPerDay > 0);
-  if (rows.length === 0) lines.push("This nation uses and makes none of these materials.");
+  lines.push("", `**⛽ Stockpile** (alert below ${fmt(warnDays)} day${warnDays === 1 ? "" : "s"}; cash below ${fmt(moneyDays)})`);
+  const rows = analysis.materials.filter((m) => m.usesSomething || m.usePerDay > 0 || m.supplyPerDay > 0 || m.source === "measured");
+  if (rows.length === 0) lines.push("This nation uses none of these.");
   for (const m of rows) {
-    if (m.key === "money") {
-      const status = m.stock === null ? "❔ can't see cash" : m.short ? `❌ ${formatRunway(m.runwayDays)}` : `✅ ${formatRunway(m.runwayDays)}`;
-      lines.push(`**💵 Money**: ${m.stock === null ? "?" : fmtAmount(m, m.stock)} on hand · upkeep of power plants, mines & factories ${fmtAmount(m, m.usePerDay)}/day → ${status} *(income not counted)*`);
-      continue;
-    }
-    const status = m.stock === null ? "❔ can't see stock" : m.netPerDay >= 0 ? "✅ makes enough" : m.short ? `❌ ${formatRunway(m.runwayDays)}` : `⚠️ ${formatRunway(m.runwayDays)}`;
-    lines.push(
-      `**${m.label}**: ${m.stock === null ? "?" : fmt(m.stock)} in stock · uses ${fmt(m.usePerDay)} · makes ${fmt(m.supplyPerDay)} → ${status}`
-    );
+    const name = m.key === "money" ? "💵 Money" : m.key === "food" ? "🍞 Food" : m.label;
+    const stock = m.stock === null ? "?" : fmtAmount(m, m.stock);
+    let verdict;
+    if (m.stock === null) verdict = "❔ can't see the stockpile";
+    else if (m.source === "measured") {
+      verdict = m.burnPerDay === 0
+        ? "✅ measured: not draining"
+        : `${m.short ? "❌" : "✅"} measured: falling ${fmtAmount(m, m.burnPerDay)}/day over ~${Math.max(2, Math.round(m.measuredHours || 0))}h → ${formatRunway(m.runwayDays)}`;
+    } else verdict = `⏳ still measuring (${readings} reading${readings === 1 ? "" : "s"} so far; needs a few hours)`;
+    let model = "";
+    if (m.key === "food" && !(m.usePerDay > 0)) model = "";
+    else if (m.usePerDay > 0 || m.supplyPerDay > 0) model = `\n   ↳ rough formula: uses ${fmtAmount(m, m.usePerDay)} · makes ${fmtAmount(m, m.supplyPerDay)} per day *(for comparison only)*`;
+    lines.push(`**${name}**: ${stock} · ${verdict}${model}`);
   }
-  lines.push("", "*These figures are estimates from the game's published rules. If a nation's real numbers differ, tell the developer.*");
+  lines.push(
+    "",
+    "*The alert uses the **measured** figure: the bot records this nation's real stockpile every check and works out how fast it actually falls (ignoring top-ups). The rough formula is only a comparison and a last-resort check for an empty stockpile.*"
+  );
   return new EmbedBuilder()
     .setTitle("🔎 Resource & power check")
     .setColor(analysis.shortages.length || analysis.unpowered.length ? 0xe67e22 : 0x2ecc71)
@@ -93,7 +101,7 @@ module.exports = {
         .addRoleOption((opt) => opt.setName("role").setDescription("Role to ping (default: the cooldown alerts role)"))
         .addBooleanOption((opt) => opt.setName("no_ping").setDescription("Post without pinging any role"))
         .addIntegerOption((opt) =>
-          opt.setName("warn_days").setDescription("Warn when a material runs out within this many days (default: your upkeep buffer)").setMinValue(0).setMaxValue(30)
+          opt.setName("warn_days").setDescription("Alert when a resource will run out within this many days (default: 40% of your upkeep buffer)").setMinValue(0).setMaxValue(30)
         )
         .addIntegerOption((opt) =>
           opt.setName("money_days").setDescription("Warn when cash on hand won't cover the factories' money upkeep for this many days (default 1)").setMinValue(0).setMaxValue(30)
@@ -114,6 +122,9 @@ module.exports = {
         )
     )
     .addSubcommand((sub) => sub.setName("status").setDescription("Show the settings and what the last check found."))
+    .addSubcommand((sub) =>
+      sub.setName("schema").setDescription("Ask the game's API whether it offers any revenue / consumption data for a nation.")
+    )
     .addSubcommand((sub) =>
       sub
         .setName("check")
@@ -185,6 +196,7 @@ module.exports = {
           lines.push(`**Nations checked:** ${stats.checked}`);
           lines.push(`**Currently short of materials:** ${stats.flaggedUpkeep ?? 0}  ·  **With unpowered cities:** ${stats.flaggedPower ?? 0}`);
           lines.push(`**Alerts posted last check:** ${stats.alertsSent}`);
+          if (stats.checked > 0) lines.push(`**Nations with measured rates:** ${stats.measured ?? 0} of ${stats.checked}${stats.learning > 0 ? ` (${stats.learning} still being learned; the bot needs a few hours of readings per nation)` : ""}`);
           if (stats.unreadable > 0) lines.push(`**Couldn't see the stockpile of:** ${stats.unreadable} nation(s)`);
         }
       } else {
@@ -193,6 +205,28 @@ module.exports = {
       const warning = problems(settings);
       if (warning) lines.push("", warning);
       await interaction.editReply({ embeds: [new EmbedBuilder().setTitle("⛽ Resource & Power Alerts").setColor(0x3498db).setDescription(lines.join("\n"))] });
+      return;
+    }
+
+    if (sub === "schema") {
+      let found;
+      try {
+        found = await probeSchema();
+      } catch (error) {
+        await interaction.editReply(`❌ Couldn't ask the API: ${error.message}`);
+        return;
+      }
+      const list = (names) => (names.length ? names.map((n) => `\`${n}\``).join(", ") : "*none*");
+      const lines = [
+        `I asked the game's API what it offers for a nation (**${found.nationFields.length}** fields) and for a city (**${found.cityFields.length}** fields).`,
+        "",
+        `**Nation fields that look like revenue / consumption / income:** ${list(found.nationMatches)}`,
+        `**City fields that look like revenue / consumption / income:** ${list(found.cityMatches)}`,
+        "",
+        "Known to be cosmetic, not real consumption: `gross_domestic_product`, `gross_national_income` (the game refreshes them only when the nation opens its Revenue page).",
+        "If you see anything else listed above that looks like real daily revenue or consumption, tell the developer its exact name and the bot can be switched to read it directly."
+      ];
+      await interaction.editReply({ embeds: [new EmbedBuilder().setTitle("🔬 What the game's API offers").setColor(0x3498db).setDescription(lines.join("\n").slice(0, 4000))] });
       return;
     }
 
@@ -213,6 +247,8 @@ module.exports = {
     }
     const warnDays = warnDaysFor(settings);
     const moneyDays = moneyWarnDaysFor(settings);
-    await interaction.editReply({ embeds: [nationEmbed(nation, analyseNation(nation, nation.flags, warnDays, moneyDays), warnDays, moneyDays)] });
+    const guildId = interaction.guildId;
+    const analysis = analyseNation(nation, nation.flags, warnDays, moneyDays, (key) => rates.measure(guildId, nation.id, key));
+    await interaction.editReply({ embeds: [nationEmbed(nation, analysis, warnDays, moneyDays, rates.readingCount(guildId, nation.id))] });
   }
 };
