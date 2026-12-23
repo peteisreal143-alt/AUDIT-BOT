@@ -94,7 +94,7 @@ const PLAIN = {
   },
   check17_power_upkeep: {
     title: "Unpowered cities or not enough money for upkeep",
-    why: "Your cities should be powered, and you should hold enough money to cover a day of military upkeep."
+    why: "Your cities should be powered, and you should hold enough money to keep paying your daily upkeep for a couple of days."
   },
   check18_military_fill: {
     title: "Your military isn't fully trained",
